@@ -1,0 +1,21 @@
+FAIL T1 normal CDF accuracy: entropy differs at z=0.7071067811865476: 0.7293008621354548 vs 0.7946243926174736
+FAIL T2 scientific population: population 1e6 parsed incorrectly
+FAIL T3 horizon validation: The expression evaluated to a falsy value:
+
+  assert.ok(a.alerts.some(x=>x.includes('at least 1 year')))
+
+FAIL T4 zero heterogeneity EVPPI: Expected values to be strictly equal:
++ actual - expected
+
++ 1696.8459273111248
+- 0
+
+FAIL T5 study sizes and variance units: incorrect per-patient variance
+FAIL T6 per-patient variance label: The input did not match the regular expression /per-patient/i. Input:
+
+'Typical within-study variance'
+
+FAIL T7 entropy preposterior variance: residual entropy mismatches: N=25: 0.7766245170713496 vs 0.7722501373708983; N=50: 0.7100535483503656 vs 0.6530772737115488; N=100: 0.6300567846367394 vs 0.5002288077680398; N=200: 0.6042325116249759 vs 0.4300518676066842; N=500: 0.45845684284501853 vs 0.2584011590732907; N=1000: 0.34367379498093525 vs 0.22977584968875034; N=2000: 0.17939625907724263 vs 0.1481513493862551; N=5000: 0.029846906320217383 vs 0.10001362038189299
+
+8 !== 0
+
