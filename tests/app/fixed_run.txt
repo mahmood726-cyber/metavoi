@@ -1,0 +1,7 @@
+PASS T1 normal CDF accuracy
+PASS T2 scientific population
+PASS T3 horizon validation
+PASS T4 zero heterogeneity EVPPI
+PASS T5 study sizes and variance units
+PASS T6 per-patient variance label
+PASS T7 entropy preposterior variance
