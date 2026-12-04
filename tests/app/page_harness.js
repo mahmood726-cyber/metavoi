@@ -79,7 +79,9 @@ function plainArrays(value) {
 }
 const pageFilename = process.env.PAGE ? path.resolve(process.env.PAGE) : path.resolve(__dirname, '../../app/metavoi.html');
 const fields = {theta: 'inp-theta', se: 'inp-se', tau2: 'inp-tau2', k: 'inp-k', withinVar: 'inp-within-var',
-  mcid: 'inp-mcid', population: 'inp-pop', horizon: 'inp-horizon', cost: 'inp-cost', discount: 'inp-discount', studydata: 'inp-studydata'};
+  mcid: 'inp-mcid', population: 'inp-pop', horizon: 'inp-horizon', cost: 'inp-cost', discount: 'inp-discount', studydata: 'inp-studydata',
+  lambda: 'inp-lambda'};
+const optionalFields = new Set(['lambda']);  // set only when a test gives it (B7 K1)
 const decisionFields = ['mcid', 'population', 'horizon', 'cost', 'discount'];
 const cardIds = ['decision-stats', 'evpi-stats', 'evsi-stats', 'evsi-verdict', 'dominance-stats', 'entropy-stats', 'bootstrap-stats'];
 async function runOne(run, html, script, filename) {
@@ -102,7 +104,8 @@ async function runOne(run, html, script, filename) {
     for (const id of run.clicks || []) document.getElementById(id).click();
     if (run.mode === 'study') document.getElementById('inputToggle').click();
     else if (run.mode !== 'summary') throw new Error('Unknown mode: ' + run.mode);
-    const keys = run.mode === 'study' ? ['studydata', ...decisionFields] : Object.keys(fields).filter(k => k !== 'studydata');
+    const keys = (run.mode === 'study' ? ['studydata', ...decisionFields, 'lambda'] : Object.keys(fields).filter(k => k !== 'studydata'))
+      .filter(k => !optionalFields.has(k) || Object.hasOwn(run.inputs, k));
     if (run.kind !== 'example') for (const key of keys) {
       if (!Object.hasOwn(run.inputs, key)) throw new Error('Missing input: ' + key);
       document.getElementById(fields[key]).value = run.inputs[key];
