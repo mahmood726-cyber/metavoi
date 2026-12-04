@@ -520,8 +520,12 @@ body.dark .js-plotly-plot .plotly .modebar-btn path { fill: var(--muted); }
     </div>
     <div class="form-row">
       <div class="form-group">
-        <label for="inp-cost">Cost per patient enrolled in trial ($)</label>
+        <label for="inp-cost">Cost per patient enrolled in trial (money)</label>
         <input type="number" id="inp-cost" step="any" min="0" placeholder="500">
+      </div>
+      <div class="form-group">
+        <label for="inp-lambda">Money value of one unit of benefit per patient (&lambda;; leave blank to report value of information on the effect scale)</label>
+        <input type="number" id="inp-lambda" step="any" min="0" placeholder="blank = effect scale">
       </div>
       <div class="form-group">
         <label for="inp-discount">Discount rate</label>
@@ -854,7 +858,9 @@ body.dark .js-plotly-plot .plotly .modebar-btn path { fill: var(--muted); }
   }
 
   /** EVSI curve over a range of trial sizes */
-  function computeEvsiCurve(theta, se, tau2, mcid, withinVar, population, df, costPerPatient, nSim, seed) {
+  function computeEvsiCurve(theta, se, tau2, mcid, withinVar, population, df, costPerPatient, nSim, seed, lambda) {
+    // evsiPop is on the effect scale. Only with lambda (money per unit of benefit) can it be set against a money cost.
+    const hasLambda = lambda !== undefined && lambda !== null;
     const nValues = [];
     // Build a grid of trial sizes: 10, 20, 50, 100, 200, ... 10000
     const grid = [10, 20, 50, 100, 150, 200, 300, 500, 750, 1000, 1500, 2000, 3000, 5000, 7500, 10000, 15000, 20000];
@@ -865,8 +871,9 @@ body.dark .js-plotly-plot .plotly .modebar-btn path { fill: var(--muted); }
       const evsi = computeEvsi(theta, se, tau2, mcid, withinVar, n, nSim, seed + idx * 7);
       const evsiPop = evsi * population * df;
       const cost = n * costPerPatient;
-      const netBenefit = evsiPop - cost;
-      curve.push({ n, evsi, evsiPop, cost, netBenefit });
+      const evsiValue = hasLambda ? lambda * evsiPop : null;
+      const netBenefit = hasLambda ? evsiValue - cost : null;
+      curve.push({ n, evsi, evsiPop, evsiValue, cost, netBenefit });
     }
 
     return curve;
@@ -874,6 +881,10 @@ body.dark .js-plotly-plot .plotly .modebar-btn path { fill: var(--muted); }
 
   /** Find optimal N from EVSI curve */
   function findOptimalN(curve) {
+    if (curve.some(function(c) { return c.netBenefit === null; })) {
+      // No lambda: no trial size can be judged against its cost (B7 K1).
+      return { optimalN: null, evsiPop: null, evsiValue: null, netBenefit: null, breakevenN: null, cost: null, curve: curve, needsLambda: true };
+    }
     let bestIdx = 0;
     let bestNB = curve[0].netBenefit;
     let breakevenN = null;
@@ -920,6 +931,7 @@ body.dark .js-plotly-plot .plotly .modebar-btn path { fill: var(--muted); }
     return {
       optimalN: curve[bestIdx].n,
       evsiPop: curve[bestIdx].evsiPop,
+      evsiValue: curve[bestIdx].evsiValue,
       netBenefit: bestNB,
       breakevenN: breakevenN,
       cost: curve[bestIdx].cost,
@@ -1251,12 +1263,23 @@ body.dark .js-plotly-plot .plotly .modebar-btn path { fill: var(--muted); }
   }
 
   /** Format currency */
-  function formatCurrency(value) {
-    if (Math.abs(value) >= 1e9) return "$" + (value / 1e9).toFixed(2) + "B";
-    if (Math.abs(value) >= 1e6) return "$" + (value / 1e6).toFixed(2) + "M";
-    if (Math.abs(value) >= 1e3) return "$" + (value / 1e3).toFixed(1) + "K";
-    return "$" + value.toFixed(0);
+  // Value of information is on the scale of the effect measure. VALUE_LAMBDA (money per unit of benefit per
+  // patient) is null unless the user sets it; only then are values shown as money. (B7 K1: they were shown in
+  // dollars whatever their scale.)
+  let VALUE_LAMBDA = null;
+  function formatAmount(value) {
+    if (Math.abs(value) >= 1e9) return (value / 1e9).toFixed(2) + "B";
+    if (Math.abs(value) >= 1e6) return (value / 1e6).toFixed(2) + "M";
+    if (Math.abs(value) >= 1e3) return (value / 1e3).toFixed(1) + "K";
+    return value.toFixed(value !== 0 && Math.abs(value) < 1 ? 4 : 0);
   }
+  /** An effect-scale value: shown in effect units, or as money when lambda is set */
+  function formatCurrency(value) {
+    return VALUE_LAMBDA === null ? formatAmount(value) + " effect units" : formatAmount(VALUE_LAMBDA * value) + " (money)";
+  }
+  /** A value already in money */
+  function formatMoney(value) { return formatAmount(value) + " (money)"; }
+  function valueAxisLabel(what) { return what + (VALUE_LAMBDA === null ? " (effect units)" : " (money)"); }
 
   /** Format number with commas */
   function formatNumber(n) {
@@ -1467,14 +1490,19 @@ body.dark .js-plotly-plot .plotly .modebar-btn path { fill: var(--muted); }
     const horizon = parseFloat(document.getElementById("inp-horizon").value);
     const costPerPatient = parseFloat(document.getElementById("inp-cost").value);
     const discount = parseFloat(document.getElementById("inp-discount").value);
+    // Value of information is on the scale of the effect measure (e.g. the log odds ratio), not money. It can be
+    // set against a money trial cost only through lambda, the money value of one unit of benefit per patient.
+    const lambdaText = String(document.getElementById("inp-lambda").value).trim();
+    const lambda = lambdaText === "" ? null : Number(lambdaText);
 
     if (!Number.isFinite(mcid)) return { error: "MCID is required." };
     if (!Number.isInteger(population) || population < 1) return { error: "Population must be a whole number of at least 1." };
     if (!Number.isFinite(horizon) || horizon < 1) return { error: "Time horizon must be at least 1 year (annual discounting over whole years)." };
     if (!Number.isFinite(costPerPatient) || costPerPatient < 0) return { error: "Cost per patient must be non-negative." };
     if (!Number.isFinite(discount) || discount < 0) return { error: "Discount rate must be non-negative." };
+    if (lambda !== null && (!Number.isFinite(lambda) || lambda <= 0)) return { error: "The money value of one unit of benefit (lambda) must be positive, or left blank." };
 
-    return { theta, se, tau2, k, withinVar, mcid, population, horizon, costPerPatient, discount };
+    return { theta, se, tau2, k, withinVar, mcid, population, horizon, costPerPatient, discount, lambda };
   }
 
   async function runAnalysis() {
@@ -1487,7 +1515,8 @@ body.dark .js-plotly-plot .plotly .modebar-btn path { fill: var(--muted); }
 
     announce("Computing Value of Information analysis...");
 
-    const { theta, se, tau2, k, withinVar, mcid, population, horizon, costPerPatient, discount } = inputs;
+    const { theta, se, tau2, k, withinVar, mcid, population, horizon, costPerPatient, discount, lambda } = inputs;
+    VALUE_LAMBDA = lambda;
 
     // Predictive distribution
     const draws = predictiveDistribution(theta, se, tau2, N_SIM, SEED);
@@ -1505,7 +1534,7 @@ body.dark .js-plotly-plot .plotly .modebar-btn path { fill: var(--muted); }
     const evppi = computeEvppi(theta, se, tau2, mcid, N_SIM, SEED + 100);
 
     // EVSI
-    const evsiCurve = computeEvsiCurve(theta, se, tau2, mcid, withinVar, population, df, costPerPatient, N_SIM, SEED + 200);
+    const evsiCurve = computeEvsiCurve(theta, se, tau2, mcid, withinVar, population, df, costPerPatient, N_SIM, SEED + 200, lambda);
     const optimal = findOptimalN(evsiCurve);
 
     // Net benefit of current decision
@@ -1514,7 +1543,7 @@ body.dark .js-plotly-plot .plotly .modebar-btn path { fill: var(--muted); }
     const currentDecision = nbTreat > nbNoTreat ? "Treat" : "Do not treat";
 
     // Compute input hash
-    const inputString = JSON.stringify({ theta, se, tau2, k, withinVar, mcid, population, horizon, costPerPatient, discount, nSim: N_SIM, seed: SEED });
+    const inputString = JSON.stringify({ theta, se, tau2, k, withinVar, mcid, population, horizon, costPerPatient, discount, lambda, nSim: N_SIM, seed: SEED });
     const inputHash = await computeInputHash(inputString);
 
     // Advanced computations
@@ -1524,7 +1553,7 @@ body.dark .js-plotly-plot .plotly .modebar-btn path { fill: var(--muted); }
     const bootstrapData = computeBayesianBootstrap(draws, mcid, 500, population, df);
 
     const results = {
-      inputs: { theta, se, tau2, k, withinVar, mcid, population, horizon, costPerPatient, discount },
+      inputs: { theta, se, tau2, k, withinVar, mcid, population, horizon, costPerPatient, discount, lambda },
       draws, pWrong, grade, df, evpi, evpiPop, evppi, evsiCurve, optimal,
       nbTreat, nbNoTreat, currentDecision, inputHash,
       sensitivityData, dominanceData, entropyData, bootstrapData,
@@ -1621,17 +1650,27 @@ body.dark .js-plotly-plot .plotly .modebar-btn path { fill: var(--muted); }
 
   function renderEvsiAnalysis(results) {
     const { optimal, inputs } = results;
+    if (optimal.needsLambda) {
+      document.getElementById("evsi-stats").innerHTML = '<div class="stat-card">' +
+        '<div class="big-number" style="font-size:1.4rem;">' + formatCurrency(optimal.curve[optimal.curve.length - 1].evsiPop) + '</div>' +
+        '<div class="stat-label">EVSI at N=' + formatNumber(optimal.curve[optimal.curve.length - 1].n) + '</div></div>';
+      document.getElementById("evsi-verdict").innerHTML = '<div class="verdict-card">' +
+        '<div class="verdict-title">Trial size and trial cost not compared</div>' +
+        '<div class="verdict-text">Value of information here is on the scale of the effect measure, not money, so it cannot be set against the cost of a trial. ' +
+        'Enter the money value of one unit of benefit per patient (&lambda;) to find an optimal trial size.</div></div>';
+      return;
+    }
 
     const statsHtml = '<div class="stat-card">' +
       '<div class="big-number">' + formatNumber(optimal.optimalN) + '</div>' +
       '<div class="stat-label">Optimal Trial Size (N)</div>' +
       '</div>' +
       '<div class="stat-card">' +
-      '<div class="big-number">' + formatCurrency(optimal.evsiPop) + '</div>' +
+      '<div class="big-number">' + formatMoney(optimal.evsiValue) + '</div>' +
       '<div class="stat-label">EVSI at Optimal N</div>' +
       '</div>' +
       '<div class="stat-card">' +
-      '<div class="big-number' + (optimal.netBenefit > 0 ? ' success' : ' danger') + '">' + formatCurrency(optimal.netBenefit) + '</div>' +
+      '<div class="big-number' + (optimal.netBenefit > 0 ? ' success' : ' danger') + '">' + formatMoney(optimal.netBenefit) + '</div>' +
       '<div class="stat-label">Net Benefit at Optimal N</div>' +
       '</div>' +
       '<div class="stat-card">' +
@@ -1646,16 +1685,16 @@ body.dark .js-plotly-plot .plotly .modebar-btn path { fill: var(--muted); }
       verdictEl.innerHTML = '<div class="verdict-card">' +
         '<div class="verdict-title">Further Research is Worthwhile</div>' +
         '<div class="verdict-text">A trial of N=' + formatNumber(optimal.optimalN) +
-        ' would provide net value of ' + formatCurrency(optimal.netBenefit) +
-        ' (EVSI ' + formatCurrency(optimal.evsiPop) + ' minus trial cost ' +
-        formatCurrency(optimal.cost) + '). ' +
+        ' would provide net value of ' + formatMoney(optimal.netBenefit) +
+        ' (EVSI ' + formatMoney(optimal.evsiValue) + ' minus trial cost ' +
+        formatMoney(optimal.cost) + '). ' +
         (optimal.breakevenN !== null ? 'Trials remain cost-effective up to approximately N=' + formatNumber(optimal.breakevenN) + '.' : '') +
         '</div></div>';
     } else {
       verdictEl.innerHTML = '<div class="verdict-card negative">' +
         '<div class="verdict-title">Further Research May Not Be Cost-Effective</div>' +
         '<div class="verdict-text">At no trial size does the expected value of sample information exceed the cost of conducting the trial. ' +
-        'The maximum net benefit is ' + formatCurrency(optimal.netBenefit) + ' at N=' + formatNumber(optimal.optimalN) +
+        'The maximum net benefit is ' + formatMoney(optimal.netBenefit) + ' at N=' + formatNumber(optimal.optimalN) +
         '. Consider whether current evidence is sufficient for decision-making.</div></div>';
     }
   }
@@ -1759,7 +1798,7 @@ body.dark .js-plotly-plot .plotly .modebar-btn path { fill: var(--muted); }
     ];
 
     var layout = getPlotlyLayout("Sensitivity Tornado: EVPI Change from Baseline", dark);
-    layout.xaxis.title = { text: "Change in Population EVPI ($)" };
+    layout.xaxis.title = { text: valueAxisLabel("Change in Population EVPI") };
     layout.yaxis.automargin = true;
     layout.barmode = "group";
     layout.showlegend = true;
@@ -1903,7 +1942,7 @@ body.dark .js-plotly-plot .plotly .modebar-btn path { fill: var(--muted); }
     }];
 
     var layout = getPlotlyLayout("Bayesian Bootstrap: EVPI Uncertainty (500 Replications)", dark);
-    layout.xaxis.title = { text: "Population EVPI ($)" };
+    layout.xaxis.title = { text: valueAxisLabel("Population EVPI") };
     layout.yaxis.title = { text: "Frequency" };
     layout.showlegend = false;
     layout.bargap = 0.05;
@@ -1975,7 +2014,8 @@ body.dark .js-plotly-plot .plotly .modebar-btn path { fill: var(--muted); }
       "MCID:                       " + inputs.mcid.toFixed(4),
       "Affected population:        " + formatNumber(inputs.population),
       "Time horizon (years):       " + inputs.horizon,
-      "Cost per patient ($):       " + formatNumber(inputs.costPerPatient),
+      "Cost per patient (money):   " + formatNumber(inputs.costPerPatient),
+      "Value per unit benefit (lambda): " + (inputs.lambda === null ? "not set (values on the effect scale)" : inputs.lambda),
       "Discount rate:              " + inputs.discount.toFixed(4),
       "Monte Carlo simulations:    " + formatNumber(N_SIM),
       "PRNG seed:                  " + SEED,
@@ -1997,15 +2037,17 @@ body.dark .js-plotly-plot .plotly .modebar-btn path { fill: var(--muted); }
       "Dominant parameter:         " + evppi.dominant,
       "",
       "--- TRIAL PLANNING (EVSI) ---",
-      "Optimal trial size (N):     " + formatNumber(optimal.optimalN),
-      "EVSI at optimal N:          " + formatCurrency(optimal.evsiPop),
-      "Trial cost at optimal N:    " + formatCurrency(optimal.cost),
-      "Net benefit:                " + formatCurrency(optimal.netBenefit),
+      "Optimal trial size (N):     " + (optimal.needsLambda ? "not computed (set lambda)" : formatNumber(optimal.optimalN)),
+      "EVSI at optimal N:          " + (optimal.needsLambda ? "-" : formatMoney(optimal.evsiValue)),
+      "Trial cost at optimal N:    " + (optimal.needsLambda ? "-" : formatMoney(optimal.cost)),
+      "Net benefit:                " + (optimal.needsLambda ? "-" : formatMoney(optimal.netBenefit)),
       "Break-even N:               " + (optimal.breakevenN !== null ? formatNumber(optimal.breakevenN) : "N/A"),
       "",
       "--- CONCLUSION ---",
-      optimal.netBenefit > 0
-        ? "A trial of N=" + formatNumber(optimal.optimalN) + " is recommended (net value: " + formatCurrency(optimal.netBenefit) + ")."
+      optimal.needsLambda
+        ? "Trial size not judged against cost: value of information is on the effect scale; set lambda to compare it with a money cost."
+        : optimal.netBenefit > 0
+        ? "A trial of N=" + formatNumber(optimal.optimalN) + " is recommended (net value: " + formatMoney(optimal.netBenefit) + ")."
         : "Further research is unlikely to be cost-effective at current parameters.",
       "",
       "=============================================================",
@@ -2044,9 +2086,12 @@ body.dark .js-plotly-plot .plotly .modebar-btn path { fill: var(--muted); }
           gradeCertainty: grade.certainty,
           recommendation: grade.recommendation
         },
+        valueScale: inputs.lambda === null ? "effect units (no lambda)" : "money (lambda x effect units)",
+        lambda: inputs.lambda,
         evpi: {
           perPatient: parseFloat(evpi.toFixed(6)),
           population: parseFloat(evpiPop.toFixed(2)),
+          populationValue: inputs.lambda === null ? null : parseFloat((inputs.lambda * evpiPop).toFixed(2)),
           discountFactor: parseFloat(df.toFixed(6))
         },
         evppi: {
@@ -2057,9 +2102,10 @@ body.dark .js-plotly-plot .plotly .modebar-btn path { fill: var(--muted); }
         },
         evsi: {
           optimalN: optimal.optimalN,
-          evsiPopulation: parseFloat(optimal.evsiPop.toFixed(2)),
-          trialCost: parseFloat(optimal.cost.toFixed(2)),
-          netBenefit: parseFloat(optimal.netBenefit.toFixed(2)),
+          evsiPopulation: optimal.needsLambda ? null : parseFloat(optimal.evsiPop.toFixed(2)),
+          evsiValue: optimal.needsLambda ? null : parseFloat(optimal.evsiValue.toFixed(2)),
+          trialCost: optimal.needsLambda ? null : parseFloat(optimal.cost.toFixed(2)),
+          netBenefit: optimal.needsLambda ? null : parseFloat(optimal.netBenefit.toFixed(2)),
           breakevenN: optimal.breakevenN
         }
       },
@@ -2069,7 +2115,7 @@ body.dark .js-plotly-plot .plotly .modebar-btn path { fill: var(--muted); }
           { name: "input_hash_verified", pass: true },
           { name: "deterministic_prng", pass: true },
           { name: "evpi_non_negative", pass: evpi >= 0 },
-          { name: "evsi_bounded_by_evpi", pass: optimal.evsiPop <= evpiPop + 0.01 },
+          { name: "evsi_bounded_by_evpi", pass: optimal.curve.every(function(c) { return c.evsiPop <= evpiPop + 0.01; }) },
           { name: "p_wrong_in_range", pass: pWrong >= 0 && pWrong <= 1 }
         ]
       }
@@ -2216,7 +2262,7 @@ body.dark .js-plotly-plot .plotly .modebar-btn path { fill: var(--muted); }
     }];
 
     const layout = getPlotlyLayout("EVPPI by Parameter (Population Level)", dark);
-    layout.xaxis.title = { text: "EVPPI ($)" };
+    layout.xaxis.title = { text: valueAxisLabel("EVPPI") };
     layout.yaxis.automargin = true;
     layout.showlegend = false;
     layout.margin.l = 180;
@@ -2228,11 +2274,19 @@ body.dark .js-plotly-plot .plotly .modebar-btn path { fill: var(--muted); }
     const { optimal } = results;
     const curve = optimal.curve;
     const dark = isDarkMode();
+    if (optimal.needsLambda) {
+      const lay = getPlotlyLayout("EVSI by trial size (effect units; no trial cost without lambda)", dark);
+      lay.xaxis.title = { text: "Trial Sample Size (N)" };
+      lay.yaxis.title = { text: "EVSI (effect units)" };
+      Plotly.newPlot("chart-evsi", [{ x: curve.map(function(c) { return c.n; }), y: curve.map(function(c) { return c.evsiPop; }),
+        type: "scatter", mode: "lines+markers", name: "EVSI (population)", line: { color: "#0f766e", width: 3 }, marker: { size: 5 } }], lay, { responsive: true });
+      return;
+    }
 
     const traces = [
       {
         x: curve.map(function(c) { return c.n; }),
-        y: curve.map(function(c) { return c.evsiPop; }),
+        y: curve.map(function(c) { return c.evsiValue; }),
         type: "scatter", mode: "lines+markers",
         name: "EVSI (population)",
         line: { color: "#0f766e", width: 3 },
@@ -2249,14 +2303,14 @@ body.dark .js-plotly-plot .plotly .modebar-btn path { fill: var(--muted); }
 
     const layout = getPlotlyLayout("EVSI vs Trial Cost", dark);
     layout.xaxis.title = { text: "Trial Sample Size (N)" };
-    layout.yaxis.title = { text: "Value ($)" };
+    layout.yaxis.title = { text: "Value (money)" };
     layout.showlegend = true;
     layout.legend = { x: 0.6, y: 0.95, bgcolor: "rgba(0,0,0,0)" };
 
     // Mark optimal N
     layout.annotations = [{
       x: optimal.optimalN,
-      y: curve.find(function(c) { return c.n === optimal.optimalN; }).evsiPop,
+      y: curve.find(function(c) { return c.n === optimal.optimalN; }).evsiValue,
       text: "Optimal N=" + formatNumber(optimal.optimalN),
       showarrow: true,
       arrowhead: 2,
@@ -2271,6 +2325,11 @@ body.dark .js-plotly-plot .plotly .modebar-btn path { fill: var(--muted); }
     const { optimal } = results;
     const curve = optimal.curve;
     const dark = isDarkMode();
+    if (optimal.needsLambda) {
+      const lay = getPlotlyLayout("Net benefit needs lambda (value of information is on the effect scale)", dark);
+      Plotly.newPlot("chart-netben", [], lay, { responsive: true });
+      return;
+    }
 
     const nVals = curve.map(function(c) { return c.n; });
     const nbVals = curve.map(function(c) { return c.netBenefit; });
@@ -2303,7 +2362,7 @@ body.dark .js-plotly-plot .plotly .modebar-btn path { fill: var(--muted); }
 
     const layout = getPlotlyLayout("Net Benefit of Further Research", dark);
     layout.xaxis.title = { text: "Trial Sample Size (N)" };
-    layout.yaxis.title = { text: "Net Benefit ($)" };
+    layout.yaxis.title = { text: "Net Benefit (money)" };
     layout.showlegend = true;
     layout.legend = { x: 0.6, y: 0.95, bgcolor: "rgba(0,0,0,0)" };
 
